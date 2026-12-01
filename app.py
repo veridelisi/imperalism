@@ -30,29 +30,27 @@ def read_data(file_bytes: bytes | None, default_path: str) -> pd.DataFrame:
     return frame.sort_values("year").reset_index(drop=True)
 
 
-def construct_series(frame: pd.DataFrame) -> tuple[pd.DataFrame, tuple[float, float]]:
-    # Raw exports / linear trend × 100; then one centered 3-year moving average.
+def construct_series(frame: pd.DataFrame) -> pd.DataFrame:
     izmir = frame.dropna(subset=["Izmir_exports_GBP_raw"])[["year", "Izmir_exports_GBP_raw"]].copy()
     slope, intercept = np.polyfit(
         izmir["year"].to_numpy(), izmir["Izmir_exports_GBP_raw"].to_numpy(), 1
     )
     izmir["Izmir_linear_trend_GBP"] = slope * izmir["year"] + intercept
-    izmir["Izmir_ratio_index"] = 100 * izmir["Izmir_exports_GBP_raw"] / izmir["Izmir_linear_trend_GBP"]
-    izmir["Izmir_Kurmus_index"] = (
-        izmir["Izmir_ratio_index"]
+    izmir["Izmir_trend_ratio_index"] = 100 * izmir["Izmir_exports_GBP_raw"] / izmir["Izmir_linear_trend_GBP"]
+    izmir["Izmir_detrended_index"] = (
+        izmir["Izmir_trend_ratio_index"]
         .rolling(3, center=True, min_periods=3).mean()
     )
     out = frame.copy()
     out["NBER_quarter_count"] = out[QUARTER_COLUMNS].notna().sum(axis=1)
     out["NBER_annual_mean"] = out[QUARTER_COLUMNS].mean(axis=1)
     out = out.merge(izmir.drop(columns=["Izmir_exports_GBP_raw"]), on="year", how="left")
-    return out, (float(slope), float(intercept))
+    return out
 
 
 st.title("İzmir İhracatı ve İngiltere İş Çevrimi")
 st.caption(
-    "İzmir’in ham ihracat serisini doğrusal trend ve merkezlenmiş "
-    "3 yıllık hareketli ortalamayla dönüştürür; NBER İngiltere endeksiyle karşılaştırır."
+    "İzmir ihracatının trendden arındırılmış endeksini NBER İngiltere iş çevrimi endeksiyle karşılaştırır."
 )
 
 with st.sidebar:
@@ -62,12 +60,12 @@ with st.sidebar:
 
 try:
     raw = read_data(uploaded.getvalue() if uploaded else None, str(DEFAULT_DATA))
-    data, trend_params = construct_series(raw)
+    data = construct_series(raw)
 except Exception as exc:
     st.error(f"Veri okunamadı: {exc}")
     st.stop()
 
-valid = data.dropna(subset=["Izmir_Kurmus_index", "NBER_annual_mean"]).copy()
+valid = data.dropna(subset=["Izmir_detrended_index", "NBER_annual_mean"]).copy()
 valid = valid[valid["NBER_quarter_count"] == 4]
 if valid.empty:
     st.warning("İki serinin karşılaştırılabileceği tam yıllık gözlem bulunamadı.")
@@ -91,7 +89,7 @@ if len(sample) < 5:
 
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Ortak yıllık gözlem", f"{len(sample)}")
-c2.metric("İzmir endeksi ortalaması", f"{sample['Izmir_Kurmus_index'].mean():.2f}")
+c2.metric("Trendden arındırılmış İzmir endeksi ortalaması", f"{sample['Izmir_detrended_index'].mean():.2f}")
 c3.metric("NBER endeksi ortalaması", f"{sample['NBER_annual_mean'].mean():.2f}")
 c4.metric("Dönem", f"{start_year}–{end_year}")
 
@@ -102,14 +100,14 @@ fig.add_trace(go.Scatter(
     hovertemplate="Yıl: %{x}<br>NBER: %{y:.2f}<extra></extra>",
 ))
 fig.add_trace(go.Scatter(
-    x=sample["year"], y=sample["Izmir_Kurmus_index"], mode="lines+markers",
-    name="İzmir ihracatı (Kurmuş yöntemiyle endeks)", line=dict(color="#c6532f", width=3),
+    x=sample["year"], y=sample["Izmir_detrended_index"], mode="lines+markers",
+    name="İzmir ihracatı (trendden arındırılmış endeks)", line=dict(color="#c6532f", width=3),
     hovertemplate="Yıl: %{x}<br>İzmir endeksi: %{y:.2f}<extra></extra>",
 ))
 fig.add_hline(y=100, line_dash="dot", line_color="gray", opacity=0.7)
 fig.update_layout(
     title="İngiltere iş çevrimi ve İzmir ihracatı",
-    xaxis_title="Yıl", yaxis_title="Endeks (100 = normal / trend)",
+    xaxis_title="Yıl", yaxis_title="Endeks (100 = referans düzeyi)",
     hovermode="x unified", legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
     height=520, margin=dict(l=20, r=20, t=80, b=20),
 )
@@ -117,7 +115,7 @@ st.plotly_chart(fig, use_container_width=True)
 
 st.subheader("1. Zaman serisi analizi")
 st.markdown(
-    "Önce endekslerin durağanlığı ve genel birlikte hareketi inceleniyor. "
+    "İzmir’in trendden arındırılmış endeksi ile NBER endeksinin durağanlığı ve birlikte hareketi inceleniyor. "
     "ADF testinde sıfır hipotezi serinin birim kök içerdiğidir."
 )
 
@@ -149,9 +147,9 @@ def adf_row(series, name):
         }
 
 uk_level = sample.set_index("year")["NBER_annual_mean"]
-iz_level = sample.set_index("year")["Izmir_Kurmus_index"]
+iz_level = sample.set_index("year")["Izmir_detrended_index"]
 uk_adf = adf_row(uk_level, "NBER İngiltere endeksi")
-iz_adf = adf_row(iz_level, "İzmir ihracat endeksi")
+iz_adf = adf_row(iz_level, "Trendden arındırılmış İzmir ihracat endeksi")
 adf_table = pd.DataFrame([uk_adf, iz_adf])
 st.dataframe(
     adf_table.style.format({"Düzey ADF p": "{:.3f}", "İlk fark ADF p": "{:.3f}"}),
@@ -173,7 +171,7 @@ delta_fig.add_trace(go.Scatter(
 ))
 delta_fig.add_trace(go.Scatter(
     x=diff_pair.index, y=diff_pair["izmir"], mode="lines+markers",
-    name="İzmir endeksinin yıllık değişimi", line=dict(color="#c6532f", width=2)
+    name="Trendden arındırılmış İzmir endeksinin yıllık değişimi", line=dict(color="#c6532f", width=2)
 ))
 delta_fig.add_hline(y=0, line_dash="dot", line_color="gray")
 delta_fig.update_layout(
@@ -202,14 +200,14 @@ else:
 
 st.subheader("2. İki yıllık gecikme iddiasının ayrı testi")
 st.markdown(
-    "Önceden belirlenen iddia şu şekilde sınanıyor: İngiltere iş çevrimi endeksi iki yıl önceki "
+    "İzmir’in trendden arındırılmış endeksi için şu ilişki sınanıyor: İngiltere iş çevrimi endeksinin iki yıl önceki "
     "değeriyle İzmir ihracat endeksi arasında pozitif ilişki taşır. Katsayı için H₀: β = 0 "
     "test edilir; standart hatalar HAC/Newey–West ile düzeltilir."
 )
 
 all_years = data.set_index("year").sort_index()
 uk_all = all_years["NBER_annual_mean"]
-iz_all = all_years["Izmir_Kurmus_index"]
+iz_all = all_years["Izmir_detrended_index"]
 uk_lag2 = uk_all.shift(2)
 level_test_data = pd.concat(
     [iz_all.rename("izmir"), uk_lag2.rename("uk_t_minus_2")], axis=1
@@ -277,15 +275,11 @@ if test_rows:
 else:
     st.warning("Seçilen dönem iki yıllık gecikme regresyonu için yeterli gözlem içermiyor.")
 
-with st.expander("Dönüştürme ve veri notları"):
+with st.expander("Veri notları"):
     slope, intercept = trend_params
     st.markdown(
-        "**İzmir dönüşümü:** Ham ihracat değerlerine tüm mevcut İzmir yılları üzerinden "
-        "doğrusal trend tahmin edilir. Ham değer / tahmini trend × 100 oranına, "
-        "merkezlenmiş 3 yıllık hareketli ortalama bir kez uygulanır. Bu nedenle kullanılabilir "
-        "İzmir endeksi 1865–1911 aralığındadır."
+        "**İzmir serisi:** Analizde İzmir ihracatının trendden arındırılmış endeksi kullanılır."
     )
-    st.write(f"Tahmini doğrusal trend eğimi: £{slope:,.2f}/yıl; kesişim: £{intercept:,.2f}.")
     st.markdown(
         "**NBER:** Çeyreklik değerler CSV’deki haliyle korunur; yıllık ortalama dört "
         "çeyrekten hesaplanır. NBER endeksi İngiltere GSYH’si değildir. 1914 yalnızca "
@@ -299,7 +293,7 @@ with st.expander("Dönüştürme ve veri notları"):
 download_columns = [
     "year", "Izmir_exports_GBP_raw", "Izmir_source_footnote_marker",
     *QUARTER_COLUMNS, "NBER_quarter_count", "NBER_annual_mean",
-    "Izmir_linear_trend_GBP", "Izmir_ratio_index", "Izmir_Kurmus_index",
+    "Izmir_detrended_index",
 ]
 download_data = data[data["year"].isin(sample["year"])][download_columns]
 st.download_button(
