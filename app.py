@@ -276,7 +276,6 @@ else:
     st.warning("Seçilen dönem iki yıllık gecikme regresyonu için yeterli gözlem içermiyor.")
 
 with st.expander("Veri notları"):
-    slope, intercept = trend_params
     st.markdown(
         "**İzmir serisi:** Analizde İzmir ihracatının trendden arındırılmış endeksi kullanılır."
     )
